@@ -32,7 +32,7 @@ export function loadConfig(): Config {
     ...loadChainConfig(),
     databaseUrl: required("DATABASE_URL"),
     confirmations: Number(process.env.CONFIRMATIONS ?? "2"),
-    pollMs: Number(process.env.POLL_MS ?? "5000"),
+    pollMs: Number(process.env.POLL_MS ?? "10000"),
     chunkBlocks: Number(process.env.CHUNK_BLOCKS ?? "1000"),
     controlSecret: process.env.CONTROL_SECRET ?? "",
   };
