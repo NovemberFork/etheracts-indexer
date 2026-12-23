@@ -1,7 +1,7 @@
 import type { RpcProvider } from "starknet";
 import type { Pool } from "pg";
 import type { Config } from "./config.js";
-import { makeProvider, fetchRawEvents, chainBlockInfo } from "./chain.js";
+import { makeProvider, fetchRawEvents, chainBlockInfo, type BlockInfo } from "./chain.js";
 import { decodeEvent } from "./decode.js";
 import {
   makeDb,
@@ -33,7 +33,8 @@ async function repairReorg(
   throw new Error("reorg deeper than 100-block window; reset and resync");
 }
 
-async function syncTo(
+/** Index the next chunk of blocks and return the new checkpoint. */
+async function syncChunk(
   provider: RpcProvider,
   pool: Pool,
   config: Config,
@@ -43,36 +44,53 @@ async function syncTo(
   if ((await chainBlockInfo(provider, checkpoint.blockNumber)).hash !== checkpoint.blockHash) {
     checkpoint = await repairReorg(provider, pool, config);
   }
-  let from = checkpoint.blockNumber + 1;
-  while (from <= target) {
-    const to = Math.min(from + config.chunkBlocks - 1, target);
-    const raw = await fetchRawEvents(provider, config.contractAddress, from, to);
-    const infos = new Map<number, number>();
-    await Promise.all(
-      [...new Set(raw.map((e) => e.blockNumber))].map(async (b) =>
-        infos.set(b, (await chainBlockInfo(provider, b)).timestamp),
-      ),
-    );
-    const events: StoredEvent[] = [];
-    let eventIndex = 0;
-    let lastBlock = -1;
-    for (const e of raw) {
-      eventIndex = e.blockNumber === lastBlock ? eventIndex + 1 : 0;
-      lastBlock = e.blockNumber;
-      events.push({
-        ...e,
-        ...decodeEvent(e.keys, e.data),
-        eventIndex,
-        blockTimestamp: infos.get(e.blockNumber)!,
-      });
+  const from = checkpoint.blockNumber + 1;
+  const to = Math.min(from + config.chunkBlocks - 1, target);
+  const raw = await fetchRawEvents(provider, config.contractAddress, from, to);
+  const blocks = new Map<number, BlockInfo>();
+  await Promise.all(
+    [...new Set(raw.map((e) => e.blockNumber))].map(async (b) =>
+      blocks.set(b, await chainBlockInfo(provider, b)),
+    ),
+  );
+  const events: StoredEvent[] = [];
+  let eventIndex = 0;
+  let lastBlock = -1;
+  for (const e of raw) {
+    const block = blocks.get(e.blockNumber)!;
+    if (BigInt(block.hash) !== BigInt(e.blockHash)) {
+      throw new Error(`block ${e.blockNumber} changed while reading it`);
     }
-    const { hash } = await chainBlockInfo(provider, to);
-    await writeChunk(pool, config.contractAddress, events, to, hash);
-    console.log(`${from}-${to}: ${events.length} events`);
-    checkpoint = { blockNumber: to, blockHash: hash };
-    from = to + 1;
+    // Counts this contract's events within the block, not all of the block's.
+    eventIndex = e.blockNumber === lastBlock ? eventIndex + 1 : 0;
+    lastBlock = e.blockNumber;
+    events.push({
+      ...e,
+      ...decodeEvent(e.keys, e.data),
+      eventIndex,
+      blockTimestamp: block.timestamp,
+    });
   }
-  return checkpoint;
+  const { hash } = await chainBlockInfo(provider, to);
+  await writeChunk(pool, config.contractAddress, checkpoint, events, to, hash);
+  if (events.length) console.log(`${from}-${to}: ${events.length} events`);
+  return { blockNumber: to, blockHash: hash };
+}
+
+/** Where to continue: the saved checkpoint, or just before the first block. */
+async function loadCheckpoint(
+  provider: RpcProvider,
+  pool: Pool,
+  config: Config,
+): Promise<Checkpoint> {
+  const saved = await getCheckpoint(pool, config.contractAddress);
+  if (saved) {
+    console.log(`continuing after block ${saved.blockNumber}`);
+    return saved;
+  }
+  const blockNumber = config.startBlock - 1;
+  console.log(`genesis: starting at block ${config.startBlock}`);
+  return { blockNumber, blockHash: (await chainBlockInfo(provider, blockNumber)).hash };
 }
 
 export async function runIndexer(config: Config): Promise<void> {
@@ -86,15 +104,8 @@ export async function runIndexer(config: Config): Promise<void> {
     );
   }
 
-  let checkpoint = await getCheckpoint(pool, config.contractAddress);
-  if (!checkpoint) {
-    checkpoint = {
-      blockNumber: config.startBlock - 1,
-      blockHash: (await chainBlockInfo(provider, config.startBlock - 1)).hash,
-    };
-    console.log(`genesis: starting at block ${config.startBlock}`);
-  }
-
+  // Null means read it from the database, which is what counts.
+  let checkpoint: Checkpoint | null = null;
   let lastError: string | null = null;
   let operating: "running" | "paused" = "running";
   let stopping = false;
@@ -114,6 +125,7 @@ export async function runIndexer(config: Config): Promise<void> {
   process.on("SIGTERM", () => void stop("SIGTERM"));
 
   while (true) {
+    let behind = false;
     try {
       const ctrl = await heartbeat(pool, operating, lastError);
 
@@ -126,15 +138,19 @@ export async function runIndexer(config: Config): Promise<void> {
         operating = "running";
         const latest = await provider.getBlockNumber();
         const target = latest - config.confirmations;
+        checkpoint ??= await loadCheckpoint(provider, pool, config);
+        // One chunk per turn, so a long catch-up still reports in and can be paused.
         if (checkpoint.blockNumber < target) {
-          checkpoint = await syncTo(provider, pool, config, checkpoint, target);
+          checkpoint = await syncChunk(provider, pool, config, checkpoint, target);
+          behind = checkpoint.blockNumber < target;
         }
         lastError = null;
       }
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
       console.error("poll error:", err);
+      checkpoint = null; // Part of the work may have been saved
     }
-    await sleep(config.pollMs);
+    if (!behind) await sleep(config.pollMs);
   }
 }

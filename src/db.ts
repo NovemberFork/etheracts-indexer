@@ -12,8 +12,18 @@ export interface Checkpoint {
   blockHash: string;
 }
 
-export const makeDb = (url: string) =>
-  new Pool({ connectionString: url, max: 1 });
+export function makeDb(url: string): Pool {
+  // Keep the one connection open between polls.
+  const pool = new Pool({
+    connectionString: url,
+    max: 1,
+    idleTimeoutMillis: 0,
+    keepAlive: true,
+  });
+  // Without a listener, a dropped idle connection ends the process.
+  pool.on("error", (err) => console.error("database connection:", err.message));
+  return pool;
+}
 
 export async function migrate(pool: Pool): Promise<void> {
   await pool.query(`
@@ -65,9 +75,14 @@ export async function getCheckpoint(
   };
 }
 
+/**
+ * Store everything from `previous` up to `toBlock`, in one transaction. Fails
+ * without writing if the saved checkpoint is no longer `previous`.
+ */
 export async function writeChunk(
   pool: Pool,
   contract: string,
+  previous: Checkpoint,
   events: StoredEvent[],
   toBlock: number,
   toHash: string,
@@ -75,9 +90,19 @@ export async function writeChunk(
   const client = await pool.connect();
   try {
     await client.query("begin");
+    const moved = await client.query(
+      `insert into checkpoints (contract, block_number, block_hash) values ($1,$2,$3)
+       on conflict (contract) do update
+         set block_number = excluded.block_number, block_hash = excluded.block_hash
+         where checkpoints.block_number = $4 and checkpoints.block_hash = $5`,
+      [contract, toBlock, toHash, previous.blockNumber, previous.blockHash],
+    );
+    if (moved.rowCount !== 1) {
+      throw new Error("checkpoint moved: is another indexer using this database?");
+    }
     for (const e of events) {
       await client.query(
-        "insert into events (contract, block_number, block_hash, block_timestamp, tx_hash, event_index, name, payload) values ($1,$2,$3,$4,$5,$6,$7,$8)",
+        "insert into events (contract, block_number, block_hash, block_timestamp, tx_hash, event_index, name, payload) values ($1,$2,$3,$4,$5,$6,$7,$8) on conflict (contract, block_number, event_index) do nothing",
         [
           contract,
           e.blockNumber,
@@ -97,10 +122,6 @@ export async function writeChunk(
     await client.query(
       "delete from recent_blocks where contract = $1 and block_number < $2",
       [contract, toBlock - 100],
-    );
-    await client.query(
-      "insert into checkpoints (contract, block_number, block_hash) values ($1,$2,$3) on conflict (contract) do update set block_number = excluded.block_number, block_hash = excluded.block_hash",
-      [contract, toBlock, toHash],
     );
     await client.query("commit");
   } catch (err) {

@@ -11,7 +11,27 @@ docker compose up -d   # without docker: pnpm install && pnpm dev
 
 `docker compose logs -f` to watch it sync, `docker compose down` to stop.
 
+Run one indexer per database. A second one is refused with "checkpoint moved".
+
+## Update
+
+```bash
+git pull
+docker compose up -d --build   # builds first, then swaps the container
+docker compose logs -f         # "migration applied" for new files in sql/, then "continuing after block ..."
+```
+
+`.env` is untouched, and indexing continues from the saved block.
+
 ## Inspect events without a DB
+
+```bash
+pnpm peek <fromBlock> <toBlock>
+```
+
+## Test
+
+`pnpm test` runs the indexer against an in-memory Postgres and a fake chain node.
 
 ## Notes
 
