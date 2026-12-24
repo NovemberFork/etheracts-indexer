@@ -33,12 +33,55 @@ export const SELECTORS = {
   VersionUpdated: hash.getSelectorFromName("VersionUpdated"),
 } as const;
 
-export const SELECTOR_LIST = Object.values(SELECTORS);
+// Emitted by the contract, but nothing here needs them
+const IGNORED = ["Approval", "ApprovalForAll", "OwnershipTransferStarted"].map((name) =>
+  BigInt(hash.getSelectorFromName(name)),
+);
+
+export const isIgnored = (keys: string[]): boolean =>
+  keys.length > 0 && IGNORED.includes(BigInt(keys[0]));
+
+// How many felts each event has: [keys after the selector, data]. The ones that
+// end in text have no fixed data length and are checked where the text is read.
+const LAYOUTS: Record<keyof typeof SELECTORS, [number, number | null]> = {
+  Transfer: [4, 0],
+  ArtifactEngraved: [4, null],
+  ArtifactAssigned: [3, 1],
+  ArtifactPreserved: [3, 2],
+  TagRegistered: [0, 2],
+  TagReregistered: [0, 3],
+  MintPriceUpdated: [0, 4],
+  MintTokenUpdated: [0, 2],
+  MintingStatusUpdated: [0, 1],
+  ContractURIUpdated: [0, null],
+  BaseURIUpdated: [0, null],
+  Upgraded: [0, 1],
+  OwnershipTransferred: [2, 0],
+  EtheractsPurchased: [3, 4],
+  VersionUpdated: [0, 2],
+};
+
+/** The event's name, once its shape is what this code expects. */
+function identify(keys: string[], data: string[]): string {
+  const found = Object.entries(SELECTORS).find(
+    ([, selector]) => keys.length > 0 && BigInt(selector) === BigInt(keys[0]),
+  );
+  if (!found) throw new Error(`Unknown event type ${keys[0]}`);
+  const [keyCount, dataCount] = LAYOUTS[found[0] as keyof typeof SELECTORS];
+  if (keys.length - 1 !== keyCount || (dataCount !== null && data.length !== dataCount)) {
+    throw new Error(`${found[0]} has a new layout: ${keys.length - 1} keys, ${data.length} data`);
+  }
+  return found[0];
+}
 
 export const hex = (felt: string): string => "0x" + BigInt(felt).toString(16);
 
 export const u256 = (low: string, high: string): string =>
   (BigInt(low) + (BigInt(high) << 128n)).toString();
+
+// Postgres can't store a zero byte in text, so it becomes the same mark as any
+// other byte that isn't text.
+const toText = (bytes: Buffer): string => bytes.toString("utf8").replaceAll("\0", "\ufffd");
 
 const feltBytes = (felt: string, byteLength: number): Buffer =>
   Buffer.from(BigInt(felt).toString(16).padStart(byteLength * 2, "0"), "hex");
@@ -47,25 +90,29 @@ const feltBytes = (felt: string, byteLength: number): Buffer =>
 export const bytesToString = (data: string[]): string => {
   const size = Number(data[0]);
   const count = Number(data[1]);
+  if (data.length !== 2 + count || size > count * 16) throw new Error("Text has a new layout");
   const parts = [];
   for (let i = 0; i < count; i++) parts.push(feltBytes(data[2 + i], 16));
-  return Buffer.concat(parts).subarray(0, size).toString("utf8");
+  return toText(Buffer.concat(parts).subarray(0, size));
 };
 
 // ByteArray: [word_count, ...bytes31 words, pending_word, pending_word_len]
 export const byteArrayToString = (data: string[]): string => {
   const wordCount = Number(data[0]);
+  if (data.length !== wordCount + 3) throw new Error("Text has a new layout");
   const parts = [];
   for (let i = 0; i < wordCount; i++) parts.push(feltBytes(data[1 + i], 31));
   const pendingLength = Number(data[wordCount + 2]);
   if (pendingLength > 0)
     parts.push(feltBytes(data[wordCount + 1], pendingLength));
-  return Buffer.concat(parts).toString("utf8");
+  return toText(Buffer.concat(parts));
 };
 
+/** Throws when the event isn't exactly what this code knows, so nothing is guessed. */
 export function decodeEvent(keys: string[], data: string[]): DecodedEvent {
-  switch (keys[0]) {
-    case SELECTORS.Transfer:
+  const name = identify(keys, data);
+  switch (name) {
+    case "Transfer":
       return {
         name: "Transfer",
         payload: {
@@ -74,7 +121,7 @@ export function decodeEvent(keys: string[], data: string[]): DecodedEvent {
           token_id: u256(keys[3], keys[4]),
         },
       };
-    case SELECTORS.ArtifactEngraved:
+    case "ArtifactEngraved":
       return {
         name: "ArtifactEngraved",
         payload: {
@@ -85,7 +132,7 @@ export function decodeEvent(keys: string[], data: string[]): DecodedEvent {
           new_data: bytesToString(data.slice(1)),
         },
       };
-    case SELECTORS.ArtifactAssigned:
+    case "ArtifactAssigned":
       return {
         name: "ArtifactAssigned",
         payload: {
@@ -94,7 +141,7 @@ export function decodeEvent(keys: string[], data: string[]): DecodedEvent {
           previous_artifact_id: hex(data[0]),
         },
       };
-    case SELECTORS.ArtifactPreserved:
+    case "ArtifactPreserved":
       return {
         name: "ArtifactPreserved",
         payload: {
@@ -104,12 +151,12 @@ export function decodeEvent(keys: string[], data: string[]): DecodedEvent {
           to: hex(data[1]),
         },
       };
-    case SELECTORS.TagRegistered:
+    case "TagRegistered":
       return {
         name: "TagRegistered",
         payload: { index: Number(data[0]), new_tag: hex(data[1]) },
       };
-    case SELECTORS.TagReregistered:
+    case "TagReregistered":
       return {
         name: "TagReregistered",
         payload: {
@@ -118,7 +165,7 @@ export function decodeEvent(keys: string[], data: string[]): DecodedEvent {
           new_tag: hex(data[2]),
         },
       };
-    case SELECTORS.MintPriceUpdated:
+    case "MintPriceUpdated":
       return {
         name: "MintPriceUpdated",
         payload: {
@@ -126,29 +173,29 @@ export function decodeEvent(keys: string[], data: string[]): DecodedEvent {
           new_price: u256(data[2], data[3]),
         },
       };
-    case SELECTORS.MintTokenUpdated:
+    case "MintTokenUpdated":
       return {
         name: "MintTokenUpdated",
         payload: { old_token: hex(data[0]), new_token: hex(data[1]) },
       };
-    case SELECTORS.MintingStatusUpdated:
+    case "MintingStatusUpdated":
       return {
         name: "MintingStatusUpdated",
         payload: { enabled: BigInt(data[0]) !== 0n },
       };
-    case SELECTORS.ContractURIUpdated:
+    case "ContractURIUpdated":
       return {
         name: "ContractURIUpdated",
         payload: { new_uri: byteArrayToString(data) },
       };
-    case SELECTORS.BaseURIUpdated:
+    case "BaseURIUpdated":
       return {
         name: "BaseURIUpdated",
         payload: { new_uri: byteArrayToString(data) },
       };
-    case SELECTORS.Upgraded:
+    case "Upgraded":
       return { name: "Upgraded", payload: { class_hash: hex(data[0]) } };
-    case SELECTORS.OwnershipTransferred:
+    case "OwnershipTransferred":
       return {
         name: "OwnershipTransferred",
         payload: {
@@ -156,7 +203,7 @@ export function decodeEvent(keys: string[], data: string[]): DecodedEvent {
           new_owner: hex(keys[2]),
         },
       };
-    case SELECTORS.EtheractsPurchased:
+    case "EtheractsPurchased":
       return {
         name: "EtheractsPurchased",
         payload: {
@@ -167,7 +214,7 @@ export function decodeEvent(keys: string[], data: string[]): DecodedEvent {
           price: u256(data[2], data[3]),
         },
       };
-    case SELECTORS.VersionUpdated:
+    case "VersionUpdated":
       return {
         name: "VersionUpdated",
         payload: {
@@ -176,6 +223,6 @@ export function decodeEvent(keys: string[], data: string[]): DecodedEvent {
         },
       };
     default:
-      throw new Error(`Unknown event selector: ${keys[0]}`);
+      throw new Error(`Nothing reads ${name}`);
   }
 }

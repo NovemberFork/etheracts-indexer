@@ -355,11 +355,7 @@ async function replay(
   ) => rows.push({ block, tx, name, payload, source });
 
   // constructor-state ghosts happened first inside the deploy tx
-  push(WINDOW_START, DEPLOY_TX, "OwnershipTransferred", {
-    previous_owner: "0x0",
-    new_owner: hex((await readAt("owner", WINDOW_START + 1))[0]),
-  }, "ghost");
-  push(WINDOW_START, DEPLOY_TX, "VersionUpdated", { old_version: 0, new_version: 1 }, "ghost");
+  // (the first owner and the versions come from sql/008)
   push(WINDOW_START, DEPLOY_TX, "MintTokenUpdated", { old_token: "0x0", new_token: hex((await readAt("mint_token", WINDOW_START + 1))[0]) }, "ghost");
   push(WINDOW_START, DEPLOY_TX, "MintPriceUpdated", { old_price: "0", new_price: await readU256At("mint_price", WINDOW_START + 1) }, "ghost");
   push(WINDOW_START, DEPLOY_TX, "MintingStatusUpdated", { enabled: BigInt((await readAt("is_minting", WINDOW_START + 1))[0]) !== 0n }, "ghost");
@@ -479,11 +475,7 @@ async function replay(
       push(e.block, e.tx, "TagReregistered", { index, old_tag: hex(oldTag), new_tag: hex(newTag) }, "chain");
     } else if (sel === SELECTORS.Upgraded) {
       push(e.block, e.tx, "Upgraded", { class_hash: hex(e.data[0]) }, "chain");
-      // Pre-VersionUpdated upgrades only emitted Upgraded — synthesize version bumps.
-      if (e.tx === "0x3d63750191f2497012eaa6be925e2c432ad6da51ad15bfe064472098c3bde24") {
-        push(e.block, e.tx, "VersionUpdated", { old_version: 1, new_version: 2 }, "ghost");
-      }
-    } else if (sel === SELECTORS.OwnershipTransferred) {
+    } else if (sel === SELECTORS.OwnershipTransferred && e.tx !== DEPLOY_TX) {
       push(e.block, e.tx, "OwnershipTransferred", {
         previous_owner: hex(e.keys[1]),
         new_owner: hex(e.keys[2]),
@@ -563,7 +555,8 @@ ${values.slice(i, i + 100).join(",\n")};`);
 -- DELETE does not reset identity sequences; setval below restarts at 1 when only seed
 -- rows remain, or continues after max(id) when live post-genesis events exist.
 begin;
-delete from events where block_number < ${WINDOW_END};
+-- Keep the rows migration 008 adds (event_index 9990 and up): it only runs once.
+delete from events where block_number < ${WINDOW_END} and event_index < 9990;
 select setval(
   pg_get_serial_sequence('events', 'id'),
   coalesce((select max(id) from events), 1),
