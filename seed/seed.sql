@@ -2,7 +2,8 @@
 -- DELETE does not reset identity sequences; setval below restarts at 1 when only seed
 -- rows remain, or continues after max(id) when live post-genesis events exist.
 begin;
-delete from events where block_number < 14121414;
+-- Keep the rows migration 008 adds (event_index 9990 and up): it only runs once.
+delete from events where block_number < 14121414 and event_index < 9990;
 select setval(
   pg_get_serial_sequence('events', 'id'),
   coalesce((select max(id) from events), 1),

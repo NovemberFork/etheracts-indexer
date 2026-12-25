@@ -31,7 +31,7 @@ export interface Config extends ChainConfig {
   confirmations: number;
   pollMs: number;
   chunkBlocks: number;
-  /** Same value as the site ADMIN_PASSWORD — phone control via /etheracts/admin. */
+  /** Same value as the site's CONTROL_SECRET. Empty turns remote control off. */
   controlSecret: string;
 }
 

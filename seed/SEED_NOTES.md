@@ -5,7 +5,8 @@ this seed: real events normalized to the new shapes (`source: chain`), plus synt
 for things the old contract never emitted (`source: ghost`).
 
 Regenerate: `pnpm seed` — caches raw pulls in `seed/data/`, writes `seed/seed.sql`.
-Apply: `psql "$DATABASE_URL" -f seed/seed.sql` (idempotent; replaces all pre-genesis rows).
+Apply: `psql "$DATABASE_URL" -f seed/seed.sql` (idempotent; replaces the
+pre-genesis rows, except the ones migration 008 adds). Stop the indexer first.
 After deleting pre-genesis rows, the seed sets `events_id_seq` from `max(id)` of any
 remaining (post-genesis) rows — so a seed-only DB restarts at id 1, while mixed seed+live
 data continues after live IDs (never collides; does not renumber live rows).
@@ -51,8 +52,8 @@ all 71 later transfers were secondary market / wallet moves (24 artifact-preserv
 - [x] 5 TagRegistered with indices 1–5 (chain)
 - [x] Admin timeline ghosts: 3× MintPriceUpdated, 2× MintTokenUpdated, 2× MintingStatusUpdated, ContractURIUpdated, BaseURIUpdated
 - [x] 1 Upgraded (Aug 29 v1.0.0, chain)
-- [x] VersionUpdated ghosts: deploy 0→1, v2 upgrade 1→2 (see migration 008 for v3 2→3 at live genesis)
-- [x] OwnershipTransferred ghost at deploy (0x0 → owner)
+- [x] VersionUpdated ghosts: all four come from migration 008, not from the seed
+- [x] OwnershipTransferred ghost at deploy (0x0 → owner), also from migration 008
 - [x] constants: max_supply = 1111
 - [x] Applied to Supabase; views verified (v_collection: supply 111, 25 USDC, minting on)
 
