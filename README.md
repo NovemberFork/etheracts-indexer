@@ -11,6 +11,8 @@ docker compose up -d   # without docker: pnpm install && pnpm dev
 
 `docker compose logs -f` to watch it sync, `docker compose down` to stop.
 
+`.env.example` explains every setting. With `CONTROL_SECRET` set here and on the site, `/etheracts/admin` can pause and resume it. Make that a long random text (`openssl rand -hex 32`), and not the admin password.
+
 Run one indexer per database, and one contract per database. A second indexer is refused with "checkpoint moved".
 
 ## Update
@@ -48,10 +50,11 @@ pnpm peek <fromBlock> <toBlock>
 
 ## Test
 
-`pnpm test` runs the indexer against an in-memory Postgres and a fake chain node. `test/events.json` holds real events from the contract.
+`pnpm typecheck` and `pnpm test`; GitHub runs both on every pull request. The tests run the indexer against an in-memory Postgres and a fake chain node. `test/events.json` holds real events from the contract.
 
 ## Notes
 
 - Live indexing starts at the upgrade block (14,121,414). Earlier history (deploy block 3,588,187 -> upgrade) loads separately: see `seed/SEED_NOTES.md`.
-- Schema lives in `sql/`, applied automatically on startup.
+- Schema lives in `sql/`, applied automatically on startup. Files there never change once applied: a change is a new file. `/etheracts/admin` shows an error if one did.
+- `events.json` lists every event, what's stored for it, and the kinds of activity. The website keeps a copy, so change both.
 

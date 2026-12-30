@@ -123,7 +123,10 @@ export async function runIndexer(config: Config): Promise<void> {
   const health = new Health(config);
   const provider = makeProvider(config.rpcUrl, health.fetch);
   const pool = makeDb(config.databaseUrl);
-  await migrate(pool);
+  for (const file of await migrate(pool)) {
+    const problem = `sql/${file} was edited after this database applied it: put the change in a new file`;
+    console.error(health.failed(problem));
+  }
   await seedControlSecret(pool, config.controlSecret);
   if (!config.controlSecret) {
     console.warn(

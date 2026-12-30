@@ -1,0 +1,21 @@
+{
+  "events": {
+    "Transfer": ["from", "to", "token_id"],
+    "ArtifactEngraved": ["token_id", "artifact_id", "tag", "nonce", "new_data"],
+    "ArtifactAssigned": ["token_id", "artifact_id", "previous_artifact_id"],
+    "ArtifactPreserved": ["token_id", "artifact_id", "from", "to"],
+    "TagRegistered": ["index", "new_tag"],
+    "TagReregistered": ["index", "old_tag", "new_tag"],
+    "MintPriceUpdated": ["old_price", "new_price"],
+    "MintTokenUpdated": ["old_token", "new_token"],
+    "MintingStatusUpdated": ["enabled"],
+    "ContractURIUpdated": ["new_uri"],
+    "BaseURIUpdated": ["new_uri"],
+    "Upgraded": ["class_hash"],
+    "OwnershipTransferred": ["previous_owner", "new_owner"],
+    "EtheractsPurchased": ["token_id", "buyer", "to", "payment_token", "price"],
+    "VersionUpdated": ["old_version", "new_version"]
+  },
+  "activityKinds": ["mint", "wipe-transfer", "save-transfer", "engrave"],
+  "sources": ["chain", "ghost"]
+}
