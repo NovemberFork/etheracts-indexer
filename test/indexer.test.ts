@@ -61,18 +61,40 @@ test("the copy that was already there is gone, and new ones are refused", async 
   );
 });
 
-test("pause and resume need the right secret", async () => {
-  const control = (action: string, token: string | null) =>
-    world.db.query("select desired from indexer_control($1, $2)", [action, token]);
-  await assert.rejects(control("pause", null), /denied/);
-  await assert.rejects(control("pause", "wrong"), /denied/);
-  await assert.rejects(control(null as any, "correct horse"), /bad action/);
-  assert.deepEqual(await rows("select desired from indexer_status"), [{ desired: "running" }]);
+/** The website's request, from one address. Gives the HTTP status it would get. */
+const control = (action: string | null, token: string | null, address = "1.1.1.1") =>
+  world.db.transaction(async (tx) => {
+    await tx.query("select set_config('request.headers', $1, true)", [JSON.stringify({ "x-forwarded-for": address })]);
+    await tx.query("select set_config('response.status', '200', true)");
+    await tx.query("select indexer_control($1, $2)", [action, token]);
+    const { rows } = await tx.query<{ status: string }>("select current_setting('response.status') as status");
+    return Number(rows[0].status);
+  });
+const desired = async () => (await rows("select desired from indexer_status"))[0].desired;
 
-  await control("pause", "correct horse");
+test("pause and resume need the right secret", async () => {
+  assert.equal(await control("pause", null), 403);
+  assert.equal(await control("pause", "wrong"), 403);
+  await assert.rejects(control(null, "correct horse"), /bad action/);
+  assert.equal(await desired(), "running");
+
+  assert.equal(await control("pause", "correct horse"), 200);
   await world.until("paused", async () => (await rows("select mode from indexer_status"))[0].mode === "paused");
-  await control("resume", "correct horse");
+  assert.equal(await control("resume", "correct horse"), 200);
   await world.until("running", async () => (await rows("select mode from indexer_status"))[0].mode === "running");
+});
+
+test("ten wrong secrets make that caller wait, and nobody else", async () => {
+  const guesser = "2.2.2.2";
+  for (let i = 0; i < 10; i++) assert.equal(await control("pause", `guess ${i}`, guesser), 403);
+  assert.equal(await control("pause", "correct horse", guesser), 429, "even the right one, or it would give it away");
+  assert.equal(await desired(), "running");
+  assert.equal(await control("resume", "correct horse"), 200);
+
+  await world.db.exec("update indexer_wrong_guesses set at = at - interval '16 minutes'");
+  assert.equal(await control("resume", "correct horse", guesser), 200);
+  assert.equal(await control("pause", "wrong", guesser), 403);
+  assert.deepEqual(await rows("select count(*)::int as n from indexer_wrong_guesses"), [{ n: 1 }], "old ones are cleared");
 });
 
 test("it reports itself stopped when the container stops", async () => {

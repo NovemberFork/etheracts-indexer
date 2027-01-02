@@ -11,7 +11,7 @@ docker compose up -d   # without docker: pnpm install && pnpm dev
 
 `docker compose logs -f` to watch it sync, `docker compose down` to stop.
 
-`.env.example` explains every setting. With `CONTROL_SECRET` set here and on the site, `/etheracts/admin` can pause and resume it. Make that a long random text (`openssl rand -hex 32`), and not the admin password.
+`.env.example` explains every setting. With `CONTROL_SECRET` set here and on the site, `/etheracts/admin` can pause and resume it. Make that a long random text (`openssl rand -hex 32`), and not the admin password. Ten wrong ones in 15 minutes, and that caller has to wait.
 
 Run one indexer per database, and one contract per database. A second indexer is refused with "checkpoint moved".
 
