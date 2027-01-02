@@ -37,30 +37,40 @@ export function makeDb(url: string): Pool {
   return pool;
 }
 
-export async function migrate(pool: Pool): Promise<void> {
+/**
+ * Apply the new files in sql/. Returns the ones that were edited after this
+ * database applied them: it doesn't have those edits, and never will.
+ */
+export async function migrate(pool: Pool): Promise<string[]> {
   await pool.query(`
     create table if not exists _migrations (
       name text primary key,
       applied_at timestamptz not null default now()
     );
     alter table _migrations enable row level security;
+    alter table _migrations add column if not exists sha256 text;
   `);
   const dir = path.resolve(import.meta.dirname, "../sql");
   const files = fs
     .readdirSync(dir)
     .filter((f) => f.endsWith(".sql"))
     .sort();
+  const edited: string[] = [];
   for (const file of files) {
-    const applied = await pool.query(
-      "select 1 from _migrations where name = $1",
-      [file],
-    );
-    if (applied.rowCount) continue;
+    const sql = fs.readFileSync(path.join(dir, file), "utf8");
+    const sha256 = createHash("sha256").update(sql.replaceAll("\r\n", "\n")).digest("hex");
+    const applied = await pool.query("select sha256 from _migrations where name = $1", [file]);
+    if (applied.rowCount) {
+      const known = applied.rows[0].sha256;
+      if (!known) await pool.query("update _migrations set sha256 = $2 where name = $1", [file, sha256]);
+      else if (known !== sha256) edited.push(file);
+      continue;
+    }
     const client = await pool.connect();
     try {
       await client.query("begin");
-      await client.query(fs.readFileSync(path.join(dir, file), "utf8"));
-      await client.query("insert into _migrations (name) values ($1)", [file]);
+      await client.query(sql);
+      await client.query("insert into _migrations (name, sha256) values ($1, $2)", [file, sha256]);
       await client.query("commit");
       console.log(`migration applied: ${file}`);
     } catch (err) {
@@ -70,6 +80,7 @@ export async function migrate(pool: Pool): Promise<void> {
       client.release();
     }
   }
+  return edited;
 }
 
 export async function getCheckpoint(

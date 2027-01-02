@@ -135,7 +135,17 @@ export class World {
     for (const close of this.closers) await close();
   }
 
-  rows = async (sql: string) => (await this.db.query<any>(sql)).rows;
+  /**
+   * Read the database. It has one session, shared with the indexer, so unlike
+   * in a real one a read can land in the middle of a save: then it asks again.
+   */
+  rows = async (sql: string): Promise<any[]> => {
+    for (;;) {
+      const [saving, result] = await this.db.exec(`select pg_current_xact_id_if_assigned() is not null as now; ${sql}`);
+      if (!saving.rows[0].now) return result.rows;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+  };
 
   async until(what: string, check: () => Promise<boolean>) {
     for (let i = 0; i < 200; i++) {
